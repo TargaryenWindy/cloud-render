@@ -57,7 +57,7 @@ if plan['frames']:
     tmp = checkpoint.with_suffix('.tmp')
     tmp.write_text(json.dumps(plan))
     tmp.replace(checkpoint)
-print(f'CLOUD_RANGE:{first}:{last}', flush=True)
+print(f'CLOUD_RANGE:{first}:{last}:{step}', flush=True)
 print('CLOUD_SETTINGS: ' + json.dumps(options), flush=True)
 start = plan['frames'][-1]['frame'] + step if plan['frames'] else first
 for frame in range(start, last + 1, step):

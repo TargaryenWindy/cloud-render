@@ -23,6 +23,7 @@ import recovery
 import cleanup
 import dependencies
 import hardware
+import queue_eta
 
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get('RENDER_DATA', ROOT / 'data'))
@@ -181,7 +182,7 @@ def login():
 def status():
     with lock:
         jobs = [{**j, 'has_frames': (DATA / j['id'] / 'frames.zip').exists(), 'can_preview': j['status'] == 'completed'} for j in state['jobs'] if not j.get('hidden') or request.args.get('include_hidden') == '1']
-        return jsonify(local_access=local_access(), paused=state['paused'], jobs=jobs, zip_threshold=state['zip_threshold'],
+        return jsonify(eta=queue_eta.estimate(state['jobs'], state['parallel_jobs'], state['paused']), local_access=local_access(), paused=state['paused'], jobs=jobs, zip_threshold=state['zip_threshold'],
                        file_completions=state['file_completions'], queue_completions=state['queue_completions'],
                        parallel_jobs=state['parallel_jobs'], active_count=len(active_ids),
                        queue_fps=(run_frames / max(.001, (run_finished or time.monotonic()) - run_started)
@@ -651,6 +652,8 @@ def dispatch_jobs():
         if job['status'] != 'queued' or job['id'] in active_ids:
             continue
         job.update(status='rendering', started=time.time(), error='', frame_seconds=None)
+        job.pop('frame_finished_at', None)
+        job['recent_frame_times'] = []
         active_ids.add(job['id'])
         threading.Thread(target=run_job, args=(job,), daemon=True).start()
         save()
@@ -693,6 +696,11 @@ def run_job(job):
                 logfile.write(line)
                 logfile.flush()
                 text = line.decode('utf-8', errors='replace')
+                range_match = re.search(r'CLOUD_RANGE:(-?\d+):(-?\d+):(\d+)', text)
+                if range_match:
+                    with lock:
+                        job['start'], job['end'], job['step'] = map(int, range_match.groups())
+                        save()
                 match = re.search(r'CLOUD_FRAME:(-?\d+):(-?\d+):(-?\d+)', text)
                 if match:
                     with lock:
@@ -700,6 +708,8 @@ def run_job(job):
                         duration = re.search(r' seconds=([0-9.]+)', text)
                         if duration:
                             job['frame_seconds'] = float(duration[1])
+                            job['recent_frame_times'] = (job.get('recent_frame_times', []) + [job['frame_seconds']])[-10:]
+                            job['frame_finished_at'] = time.time()
                         job['frame'], job['start'], job['end'] = map(int, match.groups())
                         save()
         code = process.wait()
