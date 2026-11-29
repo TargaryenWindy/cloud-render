@@ -201,10 +201,19 @@ class AppTest(unittest.TestCase):
         self.assertEqual(self.client.post('/api/queue/order', json={'ids': ['2', '0']}, headers=headers).status_code, 200)
         self.assertEqual([j['id'] for j in self.module.state['jobs'] if j['status'] == 'queued'], ['2', '0'])
         self.assertEqual(self.client.post('/api/queue/order', json={'ids': ['0']}, headers=headers).status_code, 409)
+        jobs = [dict(id=c*32, status=status) for c,status in zip('abcdef', ['completed','queued','rendering','stopped','failed','finalizing'])]
+        self.module.state['jobs'] = jobs
+        self.module.state['paused'] = False
+        for job in jobs:
+            folder = self.module.DATA/job['id']
+            folder.mkdir()
+            (folder/'project.blend').write_bytes(b'keep')
         self.client.post('/api/queue/clear', json={}, headers=headers)
-        self.assertFalse(any(j['status'] == 'queued' for j in self.module.state['jobs']))
-        self.assertTrue(all(j.get('hidden') for j in self.module.state['jobs']))
-        self.assertEqual(self.client.get('/api/state').json['jobs'], [])
+        self.assertEqual([j['status'] for j in self.module.state['jobs']], ['queued','rendering','stopped','failed','finalizing'])
+        self.assertFalse(self.module.state['paused'])
+        self.assertFalse((self.module.DATA/('a'*32)).exists())
+        for job in jobs[1:]:
+            self.assertTrue((self.module.DATA/job['id']/'project.blend').exists())
 
     def test_remove_settings_and_bulk_download(self):
         headers = self.login()

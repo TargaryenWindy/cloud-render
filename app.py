@@ -319,7 +319,7 @@ def queue_control():
                 abort(409, 'Wait for the current frame to finish saving.')
             for job in state['jobs']:
                 if job['status'] == 'stopped' and not job.get('hidden'):
-                    job.update(status='queued', error='')
+                    job.update(status='queued', error='', hidden=False)
             if state['paused']:
                 run_started, run_frames, run_finished = time.monotonic(), 0, None
             state['paused'] = False
@@ -359,9 +359,9 @@ def usage():
 @auth
 def clear_queue():
     with lock:
-        state['paused'] = True
-        for job in state['jobs']:
-            remove_job(job)
+        for job in list(state['jobs']):
+            if job['status'] == 'completed' and job['id'] not in active_ids:
+                delete_job(job)
         save()
     return jsonify(ok=True)
 
@@ -560,7 +560,7 @@ def control(ident, action):
             if action == 'restart':
                 recovery.discard(DATA / ident)
                 job['frame'] = None
-            job.update(status='queued', error='')
+            job.update(status='queued', error='', hidden=False)
         else:
             abort(409)
         job['updated'] = time.time()

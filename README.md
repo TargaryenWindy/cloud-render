@@ -27,7 +27,7 @@ Global settings apply when a project starts. Every field resolves independently:
 
 Blank fields inherit. Resolution, percentage, samples and fractional FPS are supported. Cycles selects supported NVIDIA OptiX devices, then AMD HIP, falling back to CPU when neither is available. Other engines use their own device handling. The source `.blend` is never modified.
 
-**Clear queue** and per-project **Hide** hide entries and stop active work gracefully. **Show hidden projects** makes those entries visible again. **Delete files** permanently removes the project, source, videos, frame ZIP and checkpoints immediately; active work is stopped first and deletion occurs when it releases the files. Retention is a fallback for projects you have not manually deleted. Completed videos remain available in batch downloads until their retention period expires. Removed waiting projects become inactive and are eligible for retention cleanup.
+**Finished projects** shows completed renders, including previously hidden completed jobs. Download videos individually or use Download all. **Clear finished** permanently removes completed jobs and their Render Desk files. Queued, rendering, stopped, failed and finalizing jobs stay in the queue. Download and cleanup are separate actions. Existing hidden unfinished jobs are accessible in the queue, where Resume makes them available to Start queue.
 
 ## Image rendering and final video
 
