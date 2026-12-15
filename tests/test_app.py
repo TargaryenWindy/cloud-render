@@ -183,6 +183,33 @@ class AppTest(unittest.TestCase):
         self.client.post('/api/jobs/'+local['id']+'/delete',headers=headers)
         self.assertEqual(original.read_bytes(),b'original project')
 
+    def test_agent_link(self):
+        owner = self.login()
+        agent = self.module.app.test_client()
+        def issue():
+            result = self.client.post('/api/agent-link', json={}, headers=owner)
+            return {'Authorization':'Bearer '+result.json['token']}
+        headers = issue()
+        self.assertEqual(agent.get('/agent').status_code, 200)
+        self.assertEqual(agent.get('/api/state',headers=headers).status_code,401)
+        self.assertEqual(agent.post('/agent/uploads',json={}).status_code,401)
+        ident = agent.post('/agent/uploads',json={'name':'a.blend','size':12},headers=headers).json['id']
+        path = '/agent/uploads/'+ident
+        self.assertEqual(agent.put(path+'?offset=0',data=b'BLENDER12345',headers=headers).json['offset'],12)
+        self.assertEqual(agent.post(path+'/finish',json={},headers=headers).status_code,200)
+        job = '/agent/jobs/'+ident
+        self.assertEqual(agent.get(job,headers=headers).json['status'],'queued')
+        self.assertEqual(agent.post('/agent/start',json={},headers=headers).status_code,200)
+        self.module.state['jobs'][0]['status']='completed'
+        (self.module.DATA/ident/'output.mp4').write_bytes(b'movie')
+        with agent.get(job+'/video?download=1',headers=headers) as result:
+            self.assertEqual(result.data,b'movie')
+        other = issue()
+        self.assertEqual(agent.get(job,headers=headers).status_code,401)
+        self.assertEqual(agent.get(job,headers=other).status_code,404)
+        self.client.post('/api/agent-link',json={'revoke':True},headers=owner)
+        self.assertEqual(agent.post('/agent/start',headers=other).status_code,401)
+
     def test_video_range(self):
         self.login()
         ident = 'a' * 32

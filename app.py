@@ -1,6 +1,7 @@
 import ipaddress
 import io
 import hmac
+import hashlib
 import json
 import os
 import re
@@ -195,6 +196,125 @@ def status():
 def logout():
     session.clear()
     return jsonify(ok=True)
+
+# A single revocable capability per server. The fragment stays out of access logs.
+agent_digest = None
+agent_expiry = 0
+
+
+@app.post('/api/agent-link')
+@auth
+def agent_link():
+    global agent_digest, agent_expiry
+    with lock:
+        if request.get_json().get('revoke'):
+            agent_digest = None
+            return jsonify(revoked=True)
+        token = secrets.token_urlsafe(32)
+        agent_digest = hashlib.sha256(token.encode()).hexdigest()
+        agent_expiry = time.time() + 86400
+        return jsonify(token=token, expires=agent_expiry)
+
+
+@app.get('/agent')
+def agent_instructions():
+    return app.response_class("""Render Desk HTTP API v1
+Use the original shared URL. The text after # is your secret token.
+Send Authorization: Bearer TOKEN on every request below to the same origin.
+Never print the token. No cookies or login needed. Use a local HTTP client with file access.
+1. POST /agent/uploads JSON {"name":"scene.blend","size":12345} with actual byte size.
+   A .zip with one .blend and relative assets also works. Read id from JSON.
+2. PUT /agent/uploads/ID?offset=0 with raw bytes, at most 8388608 bytes per request.
+   Repeat sequentially with returned offset until the entire file is sent.
+3. POST /agent/uploads/ID/finish with {}. If importing, poll GET /agent/uploads/ID/status
+   until ready is true. Uploads join the queue and may run immediately if already running.
+4. When asked to render, POST /agent/start with {} to start this link's waiting jobs.
+   A 409 means the owner must start the shared queue manually.
+5. GET /agent/jobs/ID every 10 seconds for status, frame, end and error.
+   On completed, GET /agent/jobs/ID/video?download=1 to save the video.
+   On failed or stopped, report the status to the owner.
+Use Content-Type: application/json for POST. Links expire after 24 hours or server restart.
+""", mimetype='text/plain')
+
+
+def agent_auth(fn):
+    @wraps(fn)
+    def checked(*args, **kwargs):
+        header = request.headers.get('Authorization', '')
+        digest = hashlib.sha256(header.removeprefix('Bearer ').encode()).hexdigest()
+        with lock:
+            if (not header.startswith('Bearer ') or not agent_digest or time.time() >= agent_expiry
+                    or not hmac.compare_digest(digest, agent_digest)):
+                abort(401)
+            ident = kwargs.get('ident')
+            if ident:
+                marker = folder_for(ident) / 'agent-owner'
+                if not marker.is_file() or marker.read_text() != digest:
+                    abort(404)
+        return fn(digest, *args, **kwargs)
+    return checked
+
+
+@app.post('/agent/uploads')
+@agent_auth
+def agent_upload(digest):
+    response = upload_begin.__wrapped__()
+    (DATA / response.get_json()['id'] / 'agent-owner').write_text(digest)
+    return response
+
+
+@app.put('/agent/uploads/<ident>')
+@agent_auth
+def agent_chunk(digest, ident):
+    return upload_chunk.__wrapped__(ident)
+
+
+@app.post('/agent/uploads/<ident>/finish')
+@agent_auth
+def agent_finish(digest, ident):
+    return upload_finish.__wrapped__(ident)
+
+
+@app.get('/agent/uploads/<ident>/status')
+@agent_auth
+def agent_import_status(digest, ident):
+    return upload_status.__wrapped__(ident)
+
+
+@app.get('/agent/jobs/<ident>')
+@agent_auth
+def agent_status(digest, ident):
+    with lock:
+        job = next((j for j in state['jobs'] if j['id'] == ident), None)
+        if not job:
+            abort(404)
+        return jsonify({key: job.get(key) for key in ('id','name','status','frame','start','end','error')})
+
+
+@app.get('/agent/jobs/<ident>/video')
+@agent_auth
+def agent_video(digest, ident):
+    return video.__wrapped__(ident)
+
+
+@app.post('/agent/start')
+@agent_auth
+def agent_start(digest):
+    global run_started, run_frames, run_finished
+    with lock:
+        if state['paused']:
+            waiting = [j for j in state['jobs'] if j['status'] == 'queued']
+            if not waiting or active_ids:
+                abort(409)
+            for job in waiting:
+                marker = DATA / job['id'] / 'agent-owner'
+                if not marker.exists() or marker.read_text() != digest:
+                    abort(409)
+            run_started, run_frames, run_finished = time.monotonic(), 0, None
+            state['paused'] = False
+            save()
+    return jsonify(ok=True)
+
 
 @app.post('/api/uploads')
 @auth
